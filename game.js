@@ -1,6 +1,5 @@
 const { Engine, World, Bodies, Body, Composite } = Matter;
 
-// Так как мы повернули экран, ширина и высота поменялись местами
 const CANVAS_WIDTH = window.innerHeight;
 const CANVAS_HEIGHT = window.innerWidth;
 
@@ -12,6 +11,7 @@ let distance = 0;
 let isGameOver = false;
 let terrainBodies = [];
 let coinBodies = [];
+let fuelBodies = [];
 let camera = { x: 0, y: 0 };
 let gameInterval;
 
@@ -20,27 +20,25 @@ const ctx = canvas.getContext('2d');
 canvas.width = CANVAS_WIDTH;
 canvas.height = CANVAS_HEIGHT;
 
-// --- Генерация ровного рельефа ---
+// --- Генерация рельефа ---
 function terrainFunction(x) {
-    // Создаем плавные, но крутые холмы
     return Math.sin(x * 0.003) * 120 + Math.sin(x * 0.01) * 40 + Math.cos(x * 0.02) * 15;
 }
 
 function initPhysics() {
-    engine = Engine.create();
-    world = engine.world;
-    engine.gravity.y = 1.2;
-
-    // Очистка старого
     if (engine) {
         World.clear(world);
         Engine.clear(engine);
     }
+    
+    engine = Engine.create();
+    world = engine.world;
+    engine.gravity.y = 1.2;
 
     terrainBodies = [];
     coinBodies = [];
+    fuelBodies = [];
 
-    // Создаем физическую землю (много маленьких блоков для плавности)
     const segmentWidth = 15;
     const groundBaseY = CANVAS_HEIGHT - 100;
 
@@ -48,22 +46,27 @@ function initPhysics() {
         const y = groundBaseY + terrainFunction(x);
         
         const ground = Bodies.rectangle(x + segmentWidth/2, y + 250, segmentWidth, 500, { 
-            isStatic: true, 
-            friction: 0.9,
-            label: 'ground'
+            isStatic: true, friction: 0.9, label: 'ground'
         });
         terrainBodies.push(ground);
         World.add(world, ground);
 
-        // Добавляем монетки
-        if (x > 500 && x % 400 === 0) {
+        // Генерация монет (каждые 400 пикселей)
+        if (x > 800 && x % 400 === 0) {
             const coin = Bodies.circle(x, y - 60, 15, { 
-                isStatic: true, 
-                isSensor: true,
-                label: 'coin'
+                isStatic: true, isSensor: true, label: 'coin'
             });
             coinBodies.push(coin);
             World.add(world, coin);
+        }
+
+        // Генерация канистр с бензином (каждые 1500 пикселей)
+        if (x > 1200 && x % 1500 === 0) {
+            const fuelCan = Bodies.rectangle(x, y - 40, 30, 40, { 
+                isStatic: true, isSensor: true, label: 'fuel'
+            });
+            fuelBodies.push(fuelCan);
+            World.add(world, fuelCan);
         }
     }
 }
@@ -73,12 +76,10 @@ function createCar() {
     const startX = 200;
     const startY = CANVAS_HEIGHT - 250;
 
-    // Корпус
     carBody = Bodies.rectangle(startX, startY, 100, 40, {
         density: 0.005, friction: 0.5, collisionFilter: { group: -1 }
     });
 
-    // Колеса
     const wheelRadius = 22;
     wheelA = Bodies.circle(startX - 35, startY + 25, wheelRadius, {
         density: 0.01, friction: 1.0, collisionFilter: { group: -1 }
@@ -87,7 +88,6 @@ function createCar() {
         density: 0.01, friction: 1.0, collisionFilter: { group: -1 }
     });
 
-    // Подвеска
     const axelA = Matter.Constraint.create({
         bodyA: carBody, pointA: { x: -35, y: 20 }, bodyB: wheelA, stiffness: 0.2, length: 5,
     });
@@ -114,42 +114,49 @@ function gameLoop() {
     Engine.update(engine, 1000 / 60);
 
     if (!isGameOver) {
-        // Физика газа
+        // ГАЗ (Едем ВПЕРЕД - отрицательное значение)
         if (gasPressed && fuel > 0) {
-            Body.setAngularVelocity(wheelA, 0.5);
-            Body.setAngularVelocity(wheelB, 0.5);
-            fuel -= 0.1;
+            Body.setAngularVelocity(wheelA, -0.5); // Минус = вперед!
+            Body.setAngularVelocity(wheelB, -0.5);
+            fuel -= 0.15; // Тратим бензин
             if (fuel <= 0) { fuel = 0; endGame(); }
         }
         
-        // Тормоз
+        // ТОРМОЗ (Едем НАЗАД - положительное значение)
         if (brakePressed) {
-            Body.setAngularVelocity(wheelA, -0.3);
-            Body.setAngularVelocity(wheelB, -0.3);
+            Body.setAngularVelocity(wheelA, 0.4);
+            Body.setAngularVelocity(wheelB, 0.4);
         }
 
-        // Сбор монет
-        for (let i = coinBodies.length - 1; i >= 0; i--) {
-            const c = coinBodies[i];
-            const dx = carBody.position.x - c.position.x;
-            const dy = carBody.position.y - c.position.y;
-            if (Math.sqrt(dx*dx + dy*dy) < 60) {
-                World.remove(world, c);
-                coinBodies.splice(i, 1);
-                coins += 10;
+        // Сбор монет и канистр
+        const checkCollect = (bodies, type) => {
+            for (let i = bodies.length - 1; i >= 0; i--) {
+                const item = bodies[i];
+                const dx = carBody.position.x - item.position.x;
+                const dy = carBody.position.y - item.position.y;
+                // Если машина близко
+                if (Math.sqrt(dx*dx + dy*dy) < 80) {
+                    World.remove(world, item);
+                    bodies.splice(i, 1);
+                    
+                    if (type === 'coin') {
+                        coins += 10;
+                    } else if (type === 'fuel') {
+                        fuel = Math.min(100, fuel + 50); // Восстанавливаем 50%
+                    }
+                }
             }
-        }
+        };
+
+        checkCollect(coinBodies, 'coin');
+        checkCollect(fuelBodies, 'fuel');
 
         distance = Math.max(distance, Math.floor(carBody.position.x / 10));
         
-        // Камера
         camera.x = carBody.position.x - CANVAS_WIDTH / 3;
         camera.y = carBody.position.y - CANVAS_HEIGHT / 1.5;
 
-        // Проверка на переворот
-        if (Math.abs(carBody.angle) > Math.PI / 1.5) {
-            endGame();
-        }
+        if (Math.abs(carBody.angle) > Math.PI / 1.5) endGame();
 
         document.getElementById('game-coins').innerText = coins;
         document.getElementById('game-fuel').innerText = Math.floor(fuel);
@@ -159,14 +166,12 @@ function gameLoop() {
     // ===== ОТРИСОВКА =====
     ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
-    // Небо
     let skyGrad = ctx.createLinearGradient(0, 0, 0, CANVAS_HEIGHT);
     skyGrad.addColorStop(0, '#4facfe');
     skyGrad.addColorStop(1, '#00f2fe');
     ctx.fillStyle = skyGrad;
     ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
-    // Облака
     ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
     for (let i = 0; i < 8; i++) {
         let cloudX = (i * 350 - camera.x * 0.2) % (CANVAS_WIDTH + 400);
@@ -181,10 +186,9 @@ function gameLoop() {
     ctx.save();
     ctx.translate(-camera.x, -camera.y);
 
-    // === Плавная отрисовка земли ===
+    // Земля
     ctx.beginPath();
-    ctx.moveTo(0, CANVAS_HEIGHT * 2); // Начинаем с самого низа
-    // Идем слева направо по рельефу
+    ctx.moveTo(0, CANVAS_HEIGHT * 2);
     const startDrawX = Math.floor(camera.x) - 100;
     const endDrawX = startDrawX + CANVAS_WIDTH + 200;
     
@@ -195,84 +199,90 @@ function gameLoop() {
     }
     ctx.lineTo(endDrawX, CANVAS_HEIGHT * 2);
     ctx.closePath();
-    
-    // Заливаем зеленым
     ctx.fillStyle = '#4CAF50';
     ctx.fill();
-    
-    // Черная обводка (земля)
     ctx.strokeStyle = '#2E7D32';
     ctx.lineWidth = 15;
     ctx.stroke();
 
-    // Рисуем монетки
+    // Рисуем монеты
     coinBodies.forEach(coin => {
         ctx.beginPath();
         ctx.arc(coin.position.x, coin.position.y, 12, 0, Math.PI * 2);
         ctx.fillStyle = '#FFD700';
         ctx.fill();
         ctx.strokeStyle = '#DAA520';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 3;
         ctx.stroke();
     });
 
-    // === Машина (Векторный 3D Джип) ===
+    // Рисуем канистры с бензином
+    fuelBodies.forEach(can => {
+        ctx.save();
+        ctx.translate(can.position.x, can.position.y);
+        
+        // Тело канистры (красное)
+        ctx.fillStyle = '#E74C3C';
+        ctx.fillRect(-15, -20, 30, 40);
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(-15, -20, 30, 40);
+        
+        // Ручка
+        ctx.fillStyle = '#C0392B';
+        ctx.fillRect(-8, -25, 16, 5);
+        
+        // Крышка
+        ctx.fillStyle = '#F1C40F';
+        ctx.fillRect(8, -15, 6, 6);
+
+        // Текст "FUEL"
+        ctx.fillStyle = 'white';
+        ctx.font = 'bold 8px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText("FUEL", 0, 0);
+        ctx.restore();
+    });
+
+    // Машина
     if (carBody) {
         ctx.save();
         ctx.translate(carBody.position.x, carBody.position.y);
         ctx.rotate(carBody.angle);
-
-        // Тень
         ctx.fillStyle = 'rgba(0,0,0,0.3)';
         ctx.fillRect(-50, 15, 100, 10);
-
-        // Кузов (Оранжевый, как твой Jeep)
         ctx.fillStyle = '#E65100';
         ctx.strokeStyle = '#BF360C';
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.roundRect(-50, -20, 100, 40, 10); // Низ
+        ctx.roundRect(-50, -20, 100, 40, 10);
         ctx.fill(); ctx.stroke();
-
-        // Кабина (Черная крыша)
         ctx.fillStyle = '#222';
         ctx.beginPath();
         ctx.roundRect(-20, -45, 50, 25, 5);
         ctx.fill(); ctx.stroke();
-
-        // Окна (Синие)
         ctx.fillStyle = '#87CEEB';
         ctx.beginPath();
         ctx.roundRect(-15, -40, 40, 15, 3);
         ctx.fill();
-
-        // Фары
         ctx.fillStyle = '#FFD700';
         ctx.beginPath();
         ctx.arc(45, -5, 8, 0, Math.PI * 2);
         ctx.fill();
-
         ctx.restore();
 
-        // Колеса
         [wheelA, wheelB].forEach(wheel => {
             ctx.save();
             ctx.translate(wheel.position.x, wheel.position.y);
             ctx.rotate(wheel.angle);
-            
-            // Шина
             ctx.fillStyle = '#111';
             ctx.beginPath();
             ctx.arc(0, 0, 22, 0, Math.PI * 2);
             ctx.fill();
-            
-            // Диск
             ctx.fillStyle = '#BDC3C7';
             ctx.beginPath();
             ctx.arc(0, 0, 12, 0, Math.PI * 2);
             ctx.fill();
-            
-            // Спицы
             ctx.strokeStyle = '#111';
             ctx.lineWidth = 3;
             for(let i=0; i<5; i++) {
@@ -322,5 +332,4 @@ document.getElementById('btn-restart').onclick = () => {
     document.getElementById('menu-coins').innerText = localStorage.getItem('hcr_coins') || 0;
 };
 
-// Инициализация меню
 document.getElementById('menu-coins').innerText = localStorage.getItem('hcr_coins') || 0;
